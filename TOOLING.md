@@ -61,6 +61,8 @@ node convert.mjs --input ./plugins.json --title "Awesome DSH Plugin" --title-zh 
 
 ## 发布
 
+Git 条目若有 `tarball`，发布包 URL 变化会使该条目的解析缓存失效，重新读取 Git 提交及其 manifest。该 URL 只用来判断变化，不作为安装来源；固定地址（如 `latest`）内容变更仍需 `--refresh`。可运行 `node --test convert.test.mjs` 离线验证。
+
 ```sh
 ./publish.sh          # 重新生成 → 强推 dist 分支 → 清 jsDelivr 缓存 → 检查是否生效
 ```
