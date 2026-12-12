@@ -691,8 +691,13 @@ async function resolveCached(entry, options) {
   const kind = npmName !== undefined && version !== undefined && options.source !== 'git' ? 'npm' : 'git'
   // The key carries a resolution revision, so improving how a kind is resolved invalidates only that kind.
   const revision = kind === 'git' ? GIT_RESOLUTION_REVISION : 1
+  // Git entries often have no version: the release asset URL is the only
+  // upstream change. Use it as a cache hint, never as an install source.
+  // Keep existing keys for npm and Git entries with no release asset.
+  const identity = [kind, revision, npmName ?? null, version ?? null, entry.url ?? null]
+  if (kind === 'git' && typeof entry.tarball === 'string' && entry.tarball !== '') identity.push(entry.tarball)
   const key = createHash('sha256')
-    .update(JSON.stringify([kind, revision, npmName ?? null, version ?? null, entry.url ?? null]))
+    .update(JSON.stringify(identity))
     .digest('hex').slice(0, 32)
   const file = join(String(options.cache), `${key}.json`)
   if (!options.refresh) {
