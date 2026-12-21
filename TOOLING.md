@@ -23,7 +23,7 @@ node convert.mjs --input ./plugins.json --title "Awesome DSH Plugin" --title-zh 
 | `--output <file>` | `out/dsh-index.json` | 输出的索引 |
 | `--index-url <url>` | jsDelivr 地址 | 索引最终发布的 URL，用于校验时解析相对图标 |
 | `--report <file>` | `<output>.report.json` | 跳过条目及其原因的报告 |
-| `--cache <dir>` | `.cache` | 解析缓存；重跑只补新增条目 |
+| `--cache <dir>` | `.cache` | 解析缓存；重跑只重新解析新增条目和 HEAD 变化的 Git 条目 |
 | `--title` / `--title-zh` / `--description` | 沿用上游名称 | 市场标题与描述 |
 | `--registry <url>` | `https://registry.npmjs.org/` | npm 源；非官方 registry 会写进每个 npm 版本 |
 | `--source <all\|npm\|git>` | `all` | 只转换其中一类 |
@@ -63,11 +63,13 @@ node convert.mjs --input ./plugins.json --title "Awesome DSH Plugin" --title-zh 
 
 Git 条目若有 `tarball`，发布包 URL 变化会使该条目的解析缓存失效，重新读取 Git 提交及其 manifest。该 URL 只用来判断变化，不作为安装来源；固定地址（如 `latest`）内容变更仍需 `--refresh`。可运行 `node --test convert.test.mjs` 离线验证。
 
+每次重建还会用 `git ls-remote` 核对已缓存 Git 条目的 commit 是否仍是 HEAD（默认分支，或 URL 中 `tree/<branch>` 指定的分支）：没变就复用缓存的 manifest 和时间戳，变了才重新解析。核验失败时沿用上一次成功的结果，下一次重建再试。
+
 ```sh
 ./publish.sh          # 重新生成 → 强推 dist 分支 → 清 jsDelivr 缓存 → 检查是否生效
 ```
 
-平时交给 GitHub Actions：[`.github/workflows/rebuild.yml`](.github/workflows/rebuild.yml) 每天 03:17 UTC 重新生成并发布，也可以手动触发。Actions 里 `.cache` 由 `actions/cache` 保留，所以一次 run 只为上游变化的部分付费。
+平时交给 GitHub Actions：[`.github/workflows/rebuild.yml`](.github/workflows/rebuild.yml) 每天 03:17 UTC 重新生成并发布，也可以手动触发。Actions 里 `.cache` 由 `actions/cache` 保留，所以一次 run 只为新增条目和 HEAD 变化的 Git 条目重新解析；其余已缓存的 Git 条目每次也只会多做一次 `git ls-remote` 核验。
 
 两个地址的生效速度不同：
 
@@ -116,8 +118,8 @@ TSX_TSCONFIG_PATH=${DSH_CHECKOUT:-~/git/deepseek-harness}/tsconfig.json \
 - **Git 条目的 `publishTimestamp`**：没有 GitHub token 时用上游 `added` 日期，因为 `git ls-remote` 不返回 commit 时间。
 - **只解析 GitHub**：上游 2,347 条非 npm 条目全部指向 github.com；其他主机会被跳过并写进报告。
 - **仅收录上游列出的那个版本**，不展开历史版本；registry 上已不存在的版本会被跳过。
-- **Git 条目按默认分支 HEAD 钉住**，上游更新后需要重跑。
-- **缓存按条目身份命中**：`.cache` 以 `npm@version` / 仓库 URL 为键复用解析结果。改动「解析规则」后要 `--refresh`；只改「展示规则」（标题、仓库链接、图标等）每次生成都会重算，不需要重新联网。
+- **Git 条目跟随默认分支 HEAD**（或 URL 指定的分支）：每次重建都会校验 HEAD，上游新提交最迟在下一次重建后进入索引。
+- **缓存按条目身份命中**：`.cache` 以 `npm@version` / 仓库 URL 为键复用解析结果；Git 条目复用前还会核验 HEAD。改动「解析规则」后要 `--refresh`；只改「展示规则」（标题、仓库链接、图标等）每次生成都会重算，不需要重新联网。
 - **同名包冲突**：最新一次转换里有 153 组互相独立、却声明了同一个包名的插件（例如两个作者的 `dsh-model-picker`）。索引里一个包名只能有一条，转换器按「npm 已发布 > 下载量 > stars > 更早收录」保留其一，其余写进报告的 `duplicates`。
 
 ## 目录

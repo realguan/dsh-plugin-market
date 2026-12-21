@@ -39,6 +39,8 @@ const SHA = /^[0-9a-f]{40}$/u
 let apiRefusals = 0
 /** Revision of Git resolution; bump to re-resolve Git entries after changing how a commit is read. */
 const GIT_RESOLUTION_REVISION = 2
+/** HEAD lookups made during this run, shared by cache revalidation and re-resolution of the same repository. */
+const commitLookups = new Map()
 
 /** Display titles for the capability ids the market records; an unknown id titles itself. */
 const CAPABILITY_TITLES = {
@@ -272,12 +274,29 @@ function parseGitHubUrl(url) {
 }
 
 /**
- * Resolve the commit a Git entry installs from.
+ * Resolve the commit a Git entry installs from, at most once per repository and ref in a run.
  * @param {{ repoUrl: string, branch?: string }} target - the parsed repository.
  * @param {Record<string, unknown>} options - parsed CLI options.
  * @returns {Promise<string>} the 40-hex commit SHA.
  */
 async function resolveCommit(target, options) {
+  const lookup = JSON.stringify([target.repoUrl, target.branch ?? null])
+  let pending = commitLookups.get(lookup)
+  if (pending === undefined) {
+    pending = readRemoteCommit(target, options)
+    pending.catch(() => { commitLookups.delete(lookup) })
+    commitLookups.set(lookup, pending)
+  }
+  return await pending
+}
+
+/**
+ * Ask the remote for the commit a Git entry installs from.
+ * @param {{ repoUrl: string, branch?: string }} target - the parsed repository.
+ * @param {Record<string, unknown>} options - parsed CLI options.
+ * @returns {Promise<string>} the 40-hex commit SHA.
+ */
+async function readRemoteCommit(target, options) {
   const attempts = [target.branch === undefined ? 'HEAD' : `refs/heads/${target.branch}`, 'HEAD']
   let lastError
   for (const ref of [...new Set(attempts)]) {
@@ -680,7 +699,34 @@ function fallbackTimestamp(entry) {
 }
 
 /**
- * Read or compute one entry's resolution, through the on-disk cache.
+ * Check whether a cached Git resolution still pins the repository's current HEAD.
+ * The cached manifest and timestamp stay valid while HEAD is unchanged; when it moved the entry is
+ * resolved again. A failed lookup keeps the cached outcome for this run (a transient network error
+ * must not drop a listed plugin) and lets the next rebuild retry. Skipped outcomes are not
+ * revalidated here; `--retry-skipped` covers those.
+ * @param {Record<string, unknown>} entry - the source entry.
+ * @param {Record<string, unknown>} cached - the cached outcome.
+ * @param {Record<string, unknown>} options - parsed CLI options.
+ * @returns {Promise<boolean>} true when the cached outcome may be reused.
+ */
+async function cachedGitIsCurrent(entry, cached, options) {
+  if (options.source === 'npm' || cached.kind !== 'git' || !isRecord(cached.plugin)) return true
+  const versions = cached.plugin.versions
+  const first = Array.isArray(versions) && isRecord(versions[0]) ? versions[0] : undefined
+  const source = first !== undefined && isRecord(first.source) ? first.source : undefined
+  if (source?.type !== 'git' || typeof source.commit !== 'string') return true
+  const github = parseGitHubUrl(String(entry.url))
+  if (github === undefined) return true
+  try {
+    return await resolveCommit(github, options) === source.commit
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Read or compute one entry's resolution, through the on-disk cache. Cached Git successes are
+ * revalidated against HEAD on every run; npm versions and skipped outcomes reuse their cache as before.
  * @param {Record<string, unknown>} entry - the source entry.
  * @param {Record<string, unknown>} options - parsed CLI options.
  * @returns {Promise<{ plugin?: Record<string, unknown>, kind: 'npm' | 'git', skip?: string, cached: boolean }>} the outcome.
@@ -703,7 +749,8 @@ async function resolveCached(entry, options) {
   if (!options.refresh) {
     try {
       const cached = JSON.parse(await readFile(file, 'utf8'))
-      if (isRecord(cached) && !(options.retrySkipped === true && cached.skip !== undefined)) return { ...cached, cached: true }
+      if (isRecord(cached) && !(options.retrySkipped === true && cached.skip !== undefined)
+        && await cachedGitIsCurrent(entry, cached, options)) return { ...cached, cached: true }
     } catch {
       // No usable cache entry: resolve from the source again.
     }
